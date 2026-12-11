@@ -107,7 +107,30 @@ def clean_card_number(card_number: Union[str, int]) -> str:
     return s
 
 
-def build_search_query(metadata: dict, player_name: str, card_number: str, tier: int = 1) -> str:
+def is_ripped_title(title: str) -> bool:
+    """
+    Returns True if a listing title explicitly indicates a rip card has been ripped,
+    while ignoring negated phrases such as 'unripped', 'un-ripped', 'not ripped',
+    'never ripped', or 'non-ripped'.
+    """
+    if not title:
+        return False
+    cleaned = re.sub(r'(?i)\b(?:not|never|un|non)\s*[-/]?\s*ripped\b', ' ', title)
+    return bool(re.search(r'(?i)\bripped\b', cleaned))
+
+
+def _singularize_rip_cards(text: str) -> str:
+    """Normalizes plural 'Rip Cards' to singular 'Rip Card' for marketplace searches."""
+    return re.sub(r'(?i)\brip\s+cards\b', 'Rip Card', text)
+
+
+def build_search_query(
+    metadata: dict,
+    player_name: str,
+    card_number: str,
+    tier: int = 1,
+    include_ripped: Optional[bool] = None
+) -> str:
     """
     Constructs an optimized query with progressive relaxation across tiers.
     Removes redundant duplicate terms (e.g. manufacturer name already inside series name).
@@ -122,6 +145,7 @@ def build_search_query(metadata: dict, player_name: str, card_number: str, tier:
     mfg = (metadata.get("manufacturer_name") or "").strip()
     parallel = (metadata.get("parallel_name") or "").strip()
     clean_num = clean_card_number(card_number)
+    effective_ripped = metadata.get("ripped") if include_ripped is None else include_ripped
 
     # Clean up series name if manufacturer is already part of it
     series_clean = series
@@ -130,6 +154,9 @@ def build_search_query(metadata: dict, player_name: str, card_number: str, tier:
         pass
     elif mfg:
         series_clean = f"{mfg} {series_clean}".strip()
+
+    if effective_ripped is True:
+        series_clean = _singularize_rip_cards(series_clean)
 
     # Deduplicate year if already in series
     if year_str and series_clean.startswith(year_str):
@@ -158,6 +185,9 @@ def build_search_query(metadata: dict, player_name: str, card_number: str, tier:
         num_digits = "".join(filter(str.isdigit, clean_num)) or clean_num
         tokens = [clean_player, num_digits]
 
+    if effective_ripped is True:
+        tokens.append("ripped")
+
     # Deduplicate whitespace and return
     query = " ".join(" ".join(t.strip() for t in tokens if t.strip()).split())
     return query
@@ -166,7 +196,7 @@ def build_search_query(metadata: dict, player_name: str, card_number: str, tier:
 def generate_query_candidates(metadata: dict, player_name: str, card_number: str) -> list[str]:
     """
     Generates a list of fallback queries ordered from most specific to broadest,
-    ensuring no exact duplicates are queried. Handles multi-player cards.
+    ensuring no exact duplicates are queried. Handles multi-player cards and ripped cards.
     """
     candidates = []
     for tier in [1, 2, 3, 4]:
@@ -194,14 +224,15 @@ def generate_query_candidates(metadata: dict, player_name: str, card_number: str
         surnames = [s for s in surnames if s]
         series = (metadata.get("series_name") or "").strip()
         clean_num = clean_card_number(card_number)
+        ripped_suffix = " ripped" if metadata.get("ripped") is True else ""
 
         if len(surnames) >= 2:
-            duo_query = f"{series} {' '.join(surnames)} {clean_num}"
+            duo_query = f"{series} {' '.join(surnames)} {clean_num}{ripped_suffix}".strip()
             if duo_query not in candidates:
                 candidates.append(duo_query)
 
         for p in raw_sub_players:
-            p_q = f"{series} {p} {clean_num}"
+            p_q = f"{series} {p} {clean_num}{ripped_suffix}".strip()
             if p_q not in candidates:
                 candidates.append(p_q)
 
@@ -214,6 +245,32 @@ def generate_query_candidates(metadata: dict, player_name: str, card_number: str
             if q_alt not in candidates:
                 candidates.append(q_alt)
 
+    # When searching for ripped cards, sellers frequently omit card numbers like '#RIP-174'
+    # (e.g. "Topps 2026 Allen & Ginter Johnny Mize Rip Card Numbered /199 RIPPED").
+    # Prioritize card-number-optional ripped queries right after the primary exact query.
+    if metadata.get("ripped") is True:
+        year_str = str(metadata.get("series_year") or "").strip()
+        if not year_str:
+            yr_match = re.search(r'\b((?:19|20)\d{2})\b', orig_series)
+            if yr_match:
+                year_str = yr_match.group(1)
+
+        clean_player = " ".join(re.sub(r'[/&,]+', ' ', player_name).split())
+        no_num_query = build_search_query(metadata, player_name, "", tier=2, include_ripped=True)
+        ripped_fallbacks = []
+        if no_num_query:
+            ripped_fallbacks.append(no_num_query)
+        if year_str and clean_player:
+            ripped_fallbacks.append(f"{year_str} {clean_player} rip card ripped")
+        elif clean_player:
+            ripped_fallbacks.append(f"{clean_player} rip card ripped")
+
+        insert_pos = 1 if len(candidates) >= 1 else 0
+        for rq in ripped_fallbacks:
+            if rq and rq not in candidates:
+                candidates.insert(insert_pos, rq)
+                insert_pos += 1
+
     return candidates
 
 
@@ -224,12 +281,15 @@ def verify_listing_title(
     series_name: Optional[str] = None,
     manufacturer_name: Optional[str] = None,
     parallel_name: Optional[str] = None,
-    relaxed: bool = False
+    relaxed: bool = False,
+    ripped: Optional[bool] = None,
+    series_year: Optional[str] = None
 ) -> bool:
     """
     Verifies that a listing title corresponds to the target card.
     - Accurately checks the player's surname, supporting multi-player duos and quads.
     - Filters out sealed product, breaks, reprints, and competitor manufacturer cross-matches.
+    - Enforces ripped vs unripped filtering when `ripped` is specified.
     - Prevents card number collisions (e.g. #243 cannot match #TTR-48).
     - Verifies series distinctive keywords when provided.
     """
@@ -238,6 +298,17 @@ def verify_listing_title(
     # 1. Reject junk, reprints, packs, breaks, and sealed lots
     for pattern in EXCLUSION_KEYWORDS:
         if re.search(pattern, title_lower):
+            return False
+
+    # 1b. Ripped vs Unripped status enforcement
+    if ripped is True and not is_ripped_title(title):
+        return False
+    if ripped is False and is_ripped_title(title):
+        return False
+
+    # 1c. Reject Double Rip cards when searching for single Rip Cards
+    if series_name and "rip" in series_name.lower() and "double" not in series_name.lower():
+        if re.search(r'\bdouble\s+rip\b|\bdrip-?\d+\b', title_lower):
             return False
 
     # 2. Match player surname (Mandatory, supports multi-player cards)
@@ -279,8 +350,13 @@ def verify_listing_title(
         digit_pattern = rf'(?:#|no\.?\s*|card\s*|\b){escaped_digits}\b'
         has_card_num = bool(re.search(digit_pattern, title_lower))
 
-    # Reject explicit conflicting card numbers (e.g., target is #TTR-48, but title says '#243' or '#450')
-    found_hash_nums = re.findall(r'#\s*([a-zA-Z0-9-]+)', title)
+    # Reject explicit conflicting card numbers (e.g., target is #TTR-48, but title says '#243' or '#450').
+    # Ignore serial-number fractions like '#12/199', '#/199', or '#d 15/199'.
+    found_hash_nums = re.findall(
+        r'#\s*(?!\d+\s*/)(?!\'?d\b)([a-zA-Z0-9-]+)',
+        title,
+        flags=re.IGNORECASE
+    )
     if found_hash_nums and clean_num:
         matches_any_found = any(
             fn.lower() == clean_lower or
@@ -291,15 +367,53 @@ def verify_listing_title(
         if not matches_any_found:
             return False
 
-    # If strict and number exists, require card number match
-    if not relaxed and clean_num and not has_card_num:
+    # Also reject conflicting same-prefix alphanumeric card numbers without '#' (e.g., target RIP-174 vs title RIP-21)
+    prefix_match = re.match(r'^([a-z]+)-?(\d+)$', clean_lower)
+    if prefix_match:
+        pfx, target_digits = prefix_match.group(1), prefix_match.group(2)
+        found_prefixed = re.findall(rf'\b{re.escape(pfx)}-?(\d+)\b', title_lower)
+        if found_prefixed and target_digits not in found_prefixed:
+            return False
+
+    # If strict and number exists, require card number match—except when searching for ripped cards,
+    # where sellers commonly omit the card number (e.g. "2026 Allen & Ginter Johnny Mize Rip Card /199 RIPPED").
+    if not relaxed and clean_num and not has_card_num and ripped is not True:
         return False
+
+    # When card number is absent on a ripped card listing, require first-name match for single-player cards
+    # so different players sharing a surname (e.g. Casey Mize vs Johnny Mize) cannot cross-match.
+    if ripped is True and not has_card_num and len(raw_sub_players) == 1:
+        first_name = extract_player_name_parts(raw_sub_players[0])["first"].lower()
+        first_tokens = [t for t in re.sub(r'\.', '', first_name).split() if len(t) >= 3]
+        if first_tokens and not any(re.search(rf'\b{re.escape(ft)}\b', title_lower) for ft in first_tokens):
+            return False
+
+    # 4b. Year Conflict Detection (especially important for ripped cards where card numbers may be omitted)
+    target_year = None
+    if series_year:
+        yr_m = re.search(r'\b((?:19|20)\d{2})\b', str(series_year))
+        if yr_m:
+            target_year = yr_m.group(1)
+    if not target_year and series_name:
+        yr_m = re.search(r'\b((?:19|20)\d{2})\b', series_name)
+        if yr_m:
+            target_year = yr_m.group(1)
+
+    if target_year and (ripped is not None or not has_card_num):
+        found_years = re.findall(r'\b((?:19|20)\d{2})\b', title)
+        if found_years:
+            prev_year = str(int(target_year) - 1)
+            split_season = f"{prev_year}-{target_year[2:]}"
+            if target_year not in found_years and split_season not in title_lower:
+                return False
 
     # 5. Distinctive Series Keyword Verification
     if series_name:
-        series_clean = series_name.lower()
-        # Remove year, manufacturer, and generic card words
-        for stop in ["200", "199", "198", "197", "196", "195", "relic", "card", "series", "baseball", "football", "basketball", "hockey"]:
+        series_lower = series_name.lower()
+        series_clean = series_lower
+        # Remove 4-digit years, manufacturer, and generic card words
+        series_clean = re.sub(r'\b(?:19|20)\d{2}(?:-\d{2,4})?\b', '', series_clean)
+        for stop in ["relic", "card", "series", "baseball", "football", "basketball", "hockey"]:
             series_clean = re.sub(rf'\b{stop}\w*\b', '', series_clean)
         if manufacturer_name:
             series_clean = re.sub(rf'\b{re.escape(manufacturer_name.lower())}\b', '', series_clean)
@@ -307,10 +421,17 @@ def verify_listing_title(
         series_clean = PARALLEL_MODIFIERS_REGEX.sub('', series_clean)
 
         distinctive = [w for w in series_clean.split() if len(w) >= 3]
+        # Avoid letting 'rip' alone satisfy series verification because 'rip' is a substring of 'ripped'
+        non_rip_distinctive = [w for w in distinctive if w != "rip"]
+        effective_distinctive = non_rip_distinctive if non_rip_distinctive else distinctive
         # If series has strong distinctive tokens (e.g. "triple", "threads", "chrome", "heritage", "prizm", "optic", "finest")
         # Ensure at least one distinctive set token appears in the listing title
-        if distinctive and not any(w in title_lower for w in distinctive):
-            return False
+        if effective_distinctive:
+            matched_series = any(w in title_lower for w in effective_distinctive)
+            if not matched_series and "rip" in series_lower and "rip card" in title_lower:
+                matched_series = True
+            if not matched_series:
+                return False
 
     # 6. Parallel match check (if parallel is requested and non-relaxed)
     if parallel_name and not relaxed:

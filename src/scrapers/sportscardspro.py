@@ -100,7 +100,8 @@ class SportsCardsProScraper(BaseCardScraper):
             series_name=metadata.get("series_name"),
             manufacturer_name=metadata.get("manufacturer_name"),
             parallel_name=metadata.get("parallel_name"),
-            relaxed=True
+            relaxed=True,
+            series_year=metadata.get("series_year")
         ):
             return None
 
@@ -135,10 +136,12 @@ class SportsCardsProScraper(BaseCardScraper):
         """
         clean_num = clean_card_number(card_number)
 
-        # Build search queries (specific first, then broader)
+        # Build search queries (specific first, then broader).
+        # Never append 'ripped' when discovering SportsCardsPro catalog pages,
+        # because SCP indexes cards by base title and stores ripped/unripped sales in history rows.
         queries = [
-            build_search_query(metadata, player_name, clean_num, tier=2),
-            build_search_query(metadata, player_name, clean_num, tier=3),
+            build_search_query(metadata, player_name, clean_num, tier=2, include_ripped=False),
+            build_search_query(metadata, player_name, clean_num, tier=3, include_ripped=False),
             f"{player_name} {clean_num}"
         ]
 
@@ -206,7 +209,8 @@ class SportsCardsProScraper(BaseCardScraper):
                     series_name=metadata.get("series_name"),
                     manufacturer_name=metadata.get("manufacturer_name"),
                     parallel_name=metadata.get("parallel_name"),
-                    relaxed=True
+                    relaxed=True,
+                    series_year=metadata.get("series_year")
                 ):
                     continue
 
@@ -240,13 +244,15 @@ class SportsCardsProScraper(BaseCardScraper):
         metadata: dict,
         player_name: str,
         card_number: str,
-        limit: int = 25
+        limit: int = 25,
+        valuations: Optional[list] = None
     ) -> list[dict]:
         """
         Fetches individual completed sale transactions for the card.
         Queries the product page directly and parses the transaction history table.
         """
-        valuations = self.search_card_valuation(metadata, player_name, card_number)
+        if valuations is None:
+            valuations = self.search_card_valuation(metadata, player_name, card_number)
         if not valuations:
             return []
 
@@ -289,7 +295,9 @@ class SportsCardsProScraper(BaseCardScraper):
                     series_name=metadata.get("series_name"),
                     manufacturer_name=metadata.get("manufacturer_name"),
                     parallel_name=metadata.get("parallel_name"),
-                    relaxed=True
+                    relaxed=True,
+                    ripped=metadata.get("ripped"),
+                    series_year=metadata.get("series_year")
                 ):
                     continue
 

@@ -107,7 +107,9 @@ def search_ebay_listings(
                     series_name=metadata.get("series_name") if metadata else None,
                     manufacturer_name=metadata.get("manufacturer_name") if metadata else None,
                     parallel_name=parallel_name,
-                    relaxed=is_relaxed
+                    relaxed=is_relaxed,
+                    ripped=metadata.get("ripped") if metadata else None,
+                    series_year=metadata.get("series_year") if metadata else None
                 ):
                     continue
 

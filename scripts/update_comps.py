@@ -78,6 +78,8 @@ def main():
                         help="Data source: 'ebay', 'sportscardspro', 'sportlots', or 'all' (default: all)")
     parser.add_argument("--limit", type=int, default=50, help="Max results to fetch (default: 50)")
     parser.add_argument("--no-history", action="store_true", help="Skip fetching individual historical transaction history")
+    parser.add_argument("--ripped", type=str, choices=["1", "0", "true", "false"], default=None,
+                        help="Optional rip card filter: 1/true for ripped only, 0/false to exclude ripped")
 
     args = parser.parse_args()
 
@@ -92,12 +94,17 @@ def main():
     finally:
         conn.close()
 
+    if args.ripped is not None:
+        metadata["ripped"] = args.ripped.lower() in ("1", "true")
+
     print("=== Resolved Database Metadata ===")
     print(f"Manufacturer : {metadata['manufacturer_name']}")
     print(f"Series       : {metadata['series_name']}")
     if metadata['series_year']:
         print(f"Year         : {metadata['series_year']}")
     print(f"Parallel     : {metadata['parallel_name'] if metadata['parallel_name'] else 'Base / None'}")
+    if "ripped" in metadata:
+        print(f"Ripped       : {metadata['ripped']}")
     print(f"Player       : {args.player}")
     print(f"Card Number  : #{args.number.lstrip('#')}")
 
