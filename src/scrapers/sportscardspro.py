@@ -68,6 +68,61 @@ class SportsCardsProScraper(BaseCardScraper):
                 return None
         return None
 
+    def _parse_product_page_valuation(
+        self,
+        soup: BeautifulSoup,
+        product_url: str,
+        metadata: dict,
+        player_name: str,
+        clean_num: str
+    ) -> Optional[dict]:
+        """
+        Parses a direct SportsCardsPro product detail page (/game/...) when an exact
+        single-card match causes /search-products to redirect directly to the card page.
+        """
+        h1 = soup.find("h1", {"id": "product_name"})
+        price_table = soup.find("table", {"id": "price_data"})
+        if not h1 or not price_table:
+            return None
+
+        set_link = h1.find("a")
+        set_name = set_link.get_text(strip=True) if set_link else ""
+        card_title = " ".join(
+            t.strip() for t in h1.find_all(string=True, recursive=False) if t.strip()
+        )
+        if not card_title:
+            card_title = h1.get_text(" ", strip=True)
+
+        if not verify_listing_title(
+            f"{card_title} {set_name}",
+            player_name=player_name,
+            card_number=clean_num,
+            series_name=metadata.get("series_name"),
+            manufacturer_name=metadata.get("manufacturer_name"),
+            parallel_name=metadata.get("parallel_name"),
+            relaxed=True
+        ):
+            return None
+
+        def _extract_td_price(td_id: str) -> Optional[float]:
+            td = price_table.find("td", {"id": td_id})
+            if not td:
+                return None
+            price_span = td.find("span", class_="price")
+            text = price_span.get_text(strip=True) if price_span else td.get_text(strip=True)
+            return self._parse_price(text)
+
+        clean_url = product_url.split("?")[0] if product_url else ""
+        return {
+            "card_title": card_title,
+            "set_name": set_name,
+            "ungraded_price": _extract_td_price("used_price"),
+            "grade9_price": _extract_td_price("graded_price"),
+            "psa10_price": _extract_td_price("manual_only_price"),
+            "url": clean_url,
+            "source": self.source_name
+        }
+
     def search_card_valuation(
         self,
         metadata: dict,
@@ -101,7 +156,7 @@ class SportsCardsProScraper(BaseCardScraper):
 
             try:
                 resp = self.session.get(self.SEARCH_ENDPOINT, params=params, timeout=self.timeout)
-            except requests.RequestException as e:
+            except Exception as e:
                 print(f"[SportsCardsPro] Search request error for '{query}': {e}", file=sys.stderr)
                 continue
 
@@ -111,6 +166,18 @@ class SportsCardsProScraper(BaseCardScraper):
             soup = BeautifulSoup(resp.text, "html.parser")
             table = soup.find("table", {"id": "games_table"})
             if not table:
+                # SportsCardsPro redirects exact single matches straight to /game/... detail pages
+                direct_match = self._parse_product_page_valuation(
+                    soup=soup,
+                    product_url=str(getattr(resp, "url", "")),
+                    metadata=metadata,
+                    player_name=player_name,
+                    clean_num=clean_num
+                )
+                if direct_match and direct_match["url"] not in seen_urls:
+                    seen_urls.add(direct_match["url"])
+                    results.append(direct_match)
+                    break
                 continue
 
             rows = table.find_all("tr")[1:]  # Skip header
@@ -191,7 +258,7 @@ class SportsCardsProScraper(BaseCardScraper):
 
         try:
             resp = self.session.get(product_url, timeout=self.timeout)
-        except requests.RequestException as e:
+        except Exception as e:
             print(f"[SportsCardsPro] Error fetching product page: {e}", file=sys.stderr)
             return []
 
