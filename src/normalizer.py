@@ -1,5 +1,5 @@
 import re
-from typing import Union, Optional
+from typing import Callable, Union, Optional
 
 # Exclusion keywords targeting non-card merchandise, breaks, sealed boxes, reprints, and lots.
 # Note: Lone words like 'box' or 'case' are intentionally NOT included to allow valid
@@ -24,7 +24,10 @@ EXCLUSION_KEYWORDS = [
     r'\bempty\s*(?:box|tin|wrapper|pack)\b',
 ]
 
-GRADING_COMPANIES = ["PSA", "BGS", "SGC", "CGC", "CSG", "BECKETT", "TAG", "AGS"]
+GRADING_COMPANIES = [
+    "PSA", "BGS", "SGC", "CGC", "CSG", "BECKETT", "TAG", "AGS",
+    "BAS", "BVG", "BCCG", "MNT", "HGA", "KSA", "GMA", "ISA", "SCD", "ACE"
+]
 COMMON_SUFFIXES = {"jr", "jr.", "sr", "sr.", "ii", "iii", "iv", "v"}
 
 COMPETING_MANUFACTURERS = {
@@ -119,6 +122,58 @@ def is_ripped_title(title: str) -> bool:
     return bool(re.search(r'(?i)\bripped\b', cleaned))
 
 
+def is_autograph_title(title: str) -> bool:
+    """
+    Returns True if a title indicates an autographed/signed card,
+    while ignoring negated phrases such as 'non-auto', 'no auto', or 'unsigned'.
+    """
+    if not title:
+        return False
+    cleaned = re.sub(r'(?i)\b(?:non|no|un)\s*[-/]?\s*(?:auto(?:graph(?:ed|s)?)?|signed)\b', ' ', title)
+    return bool(re.search(
+        r'(?i)\b(?:auto(?:graph(?:ed|s)?)?|autos|signed|signatures?|rpa|rpas|'
+        r'psa\s*/\s*dna|psa\s+dna|jsa|bas|(?:red|blue|black|gold|green|silver)\s+ink)\b',
+        cleaned
+    ))
+
+
+def is_relic_title(title: str) -> bool:
+    """
+    Returns True if a title indicates a relic/memorabilia/patch/jersey card,
+    while ignoring false positives like 'New Jersey' or 'Jersey Number/Match'
+    and negated phrases like 'non-relic'.
+    """
+    if not title:
+        return False
+    cleaned = re.sub(r'(?i)\bnew\s+jersey\b', ' ', title)
+    cleaned = re.sub(r'(?i)\bjersey\s*(?:#|num(?:ber)?|match|no\.?)\b', ' ', cleaned)
+    cleaned = re.sub(r'(?i)\b(?:non|no)\s*[-/]?\s*(?:relic|patch|jersey|mem(?:orabilia)?)\b', ' ', cleaned)
+    return bool(re.search(
+        r'(?i)\b(?:relics?|memorabilia|mem|jerseys?|jsy|patch(?:es)?|swatch(?:es)?|'
+        r'game\s*[-]?\s*(?:used|worn)|player\s*[-]?\s*worn|event\s*[-]?\s*worn|'
+        r'materials?|bat\s+(?:relic|piece|barrel|knob)|rpa|rpas)\b',
+        cleaned
+    ))
+
+
+def resolve_attribute_flag(
+    explicit_flag: Optional[bool],
+    series_name: Optional[str],
+    parallel_name: Optional[str],
+    detector: Callable[[str], bool]
+) -> bool:
+    """
+    Resolves whether an attribute (autograph / relic) is expected for the target card.
+    - Explicit True/False from the caller always takes precedence.
+    - When omitted (None), defaults to False (filter out) unless the series or parallel
+      name itself explicitly denotes that attribute (e.g., 'Autographed Relic Red').
+    """
+    if explicit_flag is not None:
+        return bool(explicit_flag)
+    combined = f"{series_name or ''} {parallel_name or ''}".strip()
+    return bool(combined and detector(combined))
+
+
 def _singularize_rip_cards(text: str) -> str:
     """Normalizes plural 'Rip Cards' to singular 'Rip Card' for marketplace searches."""
     return re.sub(r'(?i)\brip\s+cards\b', 'Rip Card', text)
@@ -129,7 +184,8 @@ def build_search_query(
     player_name: str,
     card_number: str,
     tier: int = 1,
-    include_ripped: Optional[bool] = None
+    include_ripped: Optional[bool] = None,
+    include_attributes: bool = True
 ) -> str:
     """
     Constructs an optimized query with progressive relaxation across tiers.
@@ -187,6 +243,13 @@ def build_search_query(
 
     if effective_ripped is True:
         tokens.append("ripped")
+
+    if include_attributes:
+        joined_so_far = " ".join(t for t in tokens if t)
+        if metadata.get("autograph") is True and not is_autograph_title(joined_so_far):
+            tokens.append("auto")
+        if metadata.get("relic") is True and not is_relic_title(joined_so_far):
+            tokens.append("relic")
 
     # Deduplicate whitespace and return
     query = " ".join(" ".join(t.strip() for t in tokens if t.strip()).split())
@@ -283,13 +346,16 @@ def verify_listing_title(
     parallel_name: Optional[str] = None,
     relaxed: bool = False,
     ripped: Optional[bool] = None,
-    series_year: Optional[str] = None
+    series_year: Optional[str] = None,
+    autograph: Optional[bool] = None,
+    relic: Optional[bool] = None
 ) -> bool:
     """
     Verifies that a listing title corresponds to the target card.
     - Accurately checks the player's surname, supporting multi-player duos and quads.
     - Filters out sealed product, breaks, reprints, and competitor manufacturer cross-matches.
     - Enforces ripped vs unripped filtering when `ripped` is specified.
+    - Enforces autograph and relic filtering (filtering them out unless flagged or implied by series/parallel).
     - Prevents card number collisions (e.g. #243 cannot match #TTR-48).
     - Verifies series distinctive keywords when provided.
     """
@@ -310,6 +376,21 @@ def verify_listing_title(
     if series_name and "rip" in series_name.lower() and "double" not in series_name.lower():
         if re.search(r'\bdouble\s+rip\b|\bdrip-?\d+\b', title_lower):
             return False
+
+    # 1d. Autograph and Relic/Memorabilia filtering
+    series_and_parallel = f"{series_name or ''} {parallel_name or ''}".strip()
+    effective_auto = resolve_attribute_flag(autograph, series_name, parallel_name, is_autograph_title)
+    effective_relic = resolve_attribute_flag(relic, series_name, parallel_name, is_relic_title)
+
+    if not effective_auto and is_autograph_title(title):
+        return False
+    if autograph is True and not is_autograph_title(series_and_parallel) and not is_autograph_title(title):
+        return False
+
+    if not effective_relic and is_relic_title(title):
+        return False
+    if relic is True and not is_relic_title(series_and_parallel) and not is_relic_title(title):
+        return False
 
     # 2. Match player surname (Mandatory, supports multi-player cards)
     raw_sub_players = [p.strip() for p in re.split(r'[/&,]|\band\b', player_name) if p.strip()]
@@ -443,7 +524,7 @@ def verify_listing_title(
 
 def is_graded(title: str) -> bool:
     """
-    Identifies whether a title indicates a graded slab (PSA, BGS, SGC, CGC, etc.).
+    Identifies whether a title indicates a graded slab (PSA, BGS, SGC, CGC, BAS, MNT, etc.).
     Uses regex word boundaries and grading patterns.
     """
     title_upper = title.upper()
@@ -452,8 +533,8 @@ def is_graded(title: str) -> bool:
         if re.search(rf'\b{company}\b', title_upper):
             return True
 
-    # Check common grade notation like 'GRADE 10', 'GEM MINT 10', 'PRISTINE 10'
-    if re.search(r'\b(?:GEM\s*MINT|PRISTINE|GRADED)\b', title_upper):
+    # Check common grade notation like 'GRADE 10', 'GRADED 9.5', 'GEM MINT 10', 'PRISTINE 10'
+    if re.search(r'\b(?:GEM\s*MINT|PRISTINE|GRADED|GRADE\s*\d+(?:\.\d+)?)\b', title_upper):
         return True
 
     return False

@@ -4,7 +4,7 @@ import sys
 from typing import Optional, Any
 
 from src.auth import get_access_token
-from src.normalizer import is_ripped_title
+from src.normalizer import is_ripped_title, is_autograph_title, is_relic_title
 from src.pricing import calculate_pricing_metrics
 from src.search import search_ebay_listings
 from src.scrapers.sportscardspro import SportsCardsProScraper
@@ -35,7 +35,7 @@ class CardPricingService:
         """
         Fetches card comparables across requested sources.
 
-        :param metadata: Card metadata dict (manufacturer_name, series_name, series_year, parallel_name, ripped)
+        :param metadata: Card metadata dict (manufacturer_name, series_name, series_year, parallel_name, sport, ripped, autograph, relic)
         :param player_name: Athlete / Subject name (e.g., 'Ken Griffey Jr')
         :param card_number: Card number (e.g., '1' or 'US175')
         :param sources: List of sources to query ('ebay', 'sportscardspro', 'sportlots', or 'all')
@@ -49,6 +49,12 @@ class CardPricingService:
         sources_lower = [s.lower() for s in sources]
         query_all = "all" in sources_lower
         ripped = metadata.get("ripped")
+        autograph = metadata.get("autograph")
+        relic = metadata.get("relic")
+        series_and_parallel = f"{metadata.get('series_name') or ''} {metadata.get('parallel_name') or ''}".strip()
+        # True when caller requested an autographed/relic version of a base/non-auto/non-relic set
+        requires_explicit_auto_bm = autograph is True and not is_autograph_title(series_and_parallel)
+        requires_explicit_relic_bm = relic is True and not is_relic_title(series_and_parallel)
 
         all_listings = []
         benchmarks = []
@@ -65,19 +71,28 @@ class CardPricingService:
                     card_number=card_number
                 )
                 if card_benchmarks:
+                    filtered_bms = card_benchmarks
                     if ripped is True:
                         # SportsCardsPro catalog benchmarks reflect unripped prices unless
                         # explicitly labeled ripped; suppress unripped benchmarks so they
                         # don't inflate ripped card valuations.
-                        ripped_benchmarks = [
-                            b for b in card_benchmarks
+                        filtered_bms = [
+                            b for b in filtered_bms
                             if is_ripped_title(f"{b.get('card_title', '')} {b.get('set_name', '')}")
                         ]
-                        benchmarks.extend(ripped_benchmarks)
-                    else:
-                        benchmarks.extend(card_benchmarks)
+                    if requires_explicit_auto_bm:
+                        filtered_bms = [
+                            b for b in filtered_bms
+                            if is_autograph_title(f"{b.get('card_title', '')} {b.get('set_name', '')}")
+                        ]
+                    if requires_explicit_relic_bm:
+                        filtered_bms = [
+                            b for b in filtered_bms
+                            if is_relic_title(f"{b.get('card_title', '')} {b.get('set_name', '')}")
+                        ]
+                    benchmarks.extend(filtered_bms)
 
-                # Fetch recent completed transactions (filtered by ripped flag inside scraper)
+                # Fetch recent completed transactions (filtered by ripped/autograph/relic inside scraper)
                 if include_historical and card_benchmarks:
                     scp_sales = self.sportscardspro_scraper.fetch_recent_sales(
                         metadata=metadata,
@@ -91,8 +106,9 @@ class CardPricingService:
                 print(f"[CardPricingService] SportsCardsPro error: {e}", file=sys.stderr)
 
         # 2. Sportlots Scraper (Base cards, commons, low-price benchmarks)
-        # Skip Sportlots when specifically pricing ripped cards, as Sportlots does not separate ripped versions.
-        if (query_all or "sportlots" in sources_lower) and ripped is not True:
+        # Skip Sportlots when specifically pricing ripped cards or explicit auto/relic variants of base cards.
+        skip_sportlots = (ripped is True) or requires_explicit_auto_bm or requires_explicit_relic_bm
+        if (query_all or "sportlots" in sources_lower) and not skip_sportlots:
             sources_queried.append("sportlots")
             try:
                 sl_benchmarks = self.sportlots_scraper.search_card_valuation(

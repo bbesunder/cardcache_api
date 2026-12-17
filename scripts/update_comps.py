@@ -39,6 +39,7 @@ def fetch_card_metadata(conn: sqlite3.Connection, series_id: str, parallel_serie
         SELECT 
             s.name AS series_name,
             s.year AS series_year,
+            s.sport AS sport,
             m.name AS manufacturer_name
         FROM series s
         JOIN manufacturers m ON s.manufacturerId = m.manufacturerId
@@ -54,6 +55,7 @@ def fetch_card_metadata(conn: sqlite3.Connection, series_id: str, parallel_serie
     metadata = {
         "series_name": series_row["series_name"],
         "series_year": series_row["series_year"] if "series_year" in series_row.keys() else None,
+        "sport": series_row["sport"] if "sport" in series_row.keys() else None,
         "manufacturer_name": series_row["manufacturer_name"],
         "parallel_name": None
     }
@@ -80,6 +82,10 @@ def main():
     parser.add_argument("--no-history", action="store_true", help="Skip fetching individual historical transaction history")
     parser.add_argument("--ripped", type=str, choices=["1", "0", "true", "false"], default=None,
                         help="Optional rip card filter: 1/true for ripped only, 0/false to exclude ripped")
+    parser.add_argument("--autograph", type=str, choices=["1", "0", "true", "false"], default=None,
+                        help="Optional autograph filter: 1/true for auto cards, 0/false to exclude autos")
+    parser.add_argument("--relic", type=str, choices=["1", "0", "true", "false"], default=None,
+                        help="Optional relic/memorabilia filter: 1/true for relic cards, 0/false to exclude relics")
 
     args = parser.parse_args()
 
@@ -96,15 +102,25 @@ def main():
 
     if args.ripped is not None:
         metadata["ripped"] = args.ripped.lower() in ("1", "true")
+    if args.autograph is not None:
+        metadata["autograph"] = args.autograph.lower() in ("1", "true")
+    if args.relic is not None:
+        metadata["relic"] = args.relic.lower() in ("1", "true")
 
     print("=== Resolved Database Metadata ===")
     print(f"Manufacturer : {metadata['manufacturer_name']}")
     print(f"Series       : {metadata['series_name']}")
     if metadata['series_year']:
         print(f"Year         : {metadata['series_year']}")
+    if metadata.get('sport'):
+        print(f"Sport        : {metadata['sport']}")
     print(f"Parallel     : {metadata['parallel_name'] if metadata['parallel_name'] else 'Base / None'}")
     if "ripped" in metadata:
         print(f"Ripped       : {metadata['ripped']}")
+    if "autograph" in metadata:
+        print(f"Autograph    : {metadata['autograph']}")
+    if "relic" in metadata:
+        print(f"Relic        : {metadata['relic']}")
     print(f"Player       : {args.player}")
     print(f"Card Number  : #{args.number.lstrip('#')}")
 

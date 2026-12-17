@@ -109,7 +109,9 @@ def search_ebay_listings(
                     parallel_name=parallel_name,
                     relaxed=is_relaxed,
                     ripped=metadata.get("ripped") if metadata else None,
-                    series_year=metadata.get("series_year") if metadata else None
+                    series_year=metadata.get("series_year") if metadata else None,
+                    autograph=metadata.get("autograph") if metadata else None,
+                    relic=metadata.get("relic") if metadata else None
                 ):
                     continue
 

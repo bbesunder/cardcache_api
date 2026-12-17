@@ -45,7 +45,10 @@ def get_card_comps(
     year: Optional[str] = Query(None, description="Release year (e.g., '2006')"),
     manufacturer: Optional[str] = Query(None, description="Manufacturer (e.g., 'Topps', 'Upper Deck', 'Panini')"),
     parallel_name: Optional[str] = Query(None, description="Parallel / Variant name (e.g., 'Refractor', 'Red Relic')"),
+    sport: Optional[str] = Query(None, description="Optional sport name (e.g., 'Baseball', 'Hockey', 'Football', 'Basketball', 'Soccer')"),
     ripped: Optional[bool] = Query(None, description="Rip Card filter: true/1 to search ripped cards only, false/0 to exclude ripped cards"),
+    autograph: Optional[bool] = Query(None, description="Autograph filter: true/1 for autographed cards, false/0 (or omitted for non-auto series) to exclude autographs"),
+    relic: Optional[bool] = Query(None, description="Relic/Memorabilia filter: true/1 for relic/patch/jersey cards, false/0 (or omitted for non-relic series) to exclude relics"),
     source: str = Query("all", description="Source to query: 'all', 'ebay', 'sportscardspro', 'sportlots'"),
     limit: int = Query(50, ge=1, le=100, description="Max comps to return per source"),
     include_history: bool = Query(True, description="Whether to include historical sales data")
@@ -63,7 +66,10 @@ def get_card_comps(
         "series_year": year.strip() if year else None,
         "manufacturer_name": manufacturer.strip() if manufacturer else None,
         "parallel_name": parallel_name.strip() if parallel_name else None,
-        "ripped": ripped
+        "sport": sport.strip() if sport else None,
+        "ripped": ripped,
+        "autograph": autograph,
+        "relic": relic
     }
 
     sources = [s.strip().lower() for s in source.split(",") if s.strip()]
